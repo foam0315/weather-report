@@ -85,9 +85,40 @@ def search_location(query: str):
     return first_fallback_result
 
 
+def get_weather_forecast(latitude: float, longitude: float):
+    """
+    Open-Meteo Weather Forecast API를 호출하여 한국 시간 기준 오늘부터 3일간의 날씨 데이터를 조회합니다.
+    - 시간별: 기온(temperature_2m), 날씨 코드(weather_code), 강수확률(precipitation_probability), 습도(relative_humidity_2m), 풍속(wind_speed_10m)
+    - 일별: 최고 기온(temperature_2m_max), 최저 기온(temperature_2m_min)
+    - 풍속 단위: m/s (wind_speed_unit='ms')
+    - 타임존: 한국 시간 (Asia/Seoul)
+    - 기간: 오늘부터 3일간 (forecast_days=3)
+    """
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "hourly": "temperature_2m,weather_code,precipitation_probability,relative_humidity_2m,wind_speed_10m",
+        "daily": "temperature_2m_max,temperature_2m_min",
+        "wind_speed_unit": "ms",
+        "timezone": "Asia/Seoul",
+        "forecast_days": 3
+    }
+
+    try:
+        response = requests.get(url, params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        print("3일간 날씨 데이터를 가져왔습니다")
+        return data
+    except requests.RequestException as e:
+        print(f"[날씨 데이터 조회 실패] 네트워크 오류: {e}")
+        return None
+
+
 def main():
     print("=" * 45)
-    print("      Open-Meteo 지역 검색 (위도 / 경도)      ")
+    print("      Open-Meteo 지역 검색 및 날씨 조회      ")
     print("=" * 45)
 
     user_input = input("검색할 지역명을 입력하세요 (기본값: 서울): ").strip()
@@ -121,6 +152,9 @@ def main():
         print(f" - 위도 (Latitude) : {latitude}")
         print(f" - 경도 (Longitude): {longitude}")
         print("-" * 45)
+
+        # 3일간 날씨 데이터 호출
+        weather_data = get_weather_forecast(latitude, longitude)
     else:
         print("-" * 45)
         print(f" [검색 실패]")
