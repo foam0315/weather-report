@@ -55,6 +55,8 @@ def search_location(query: str):
             unique_candidates.append(c)
 
     first_fallback_result = None
+    timeout_occurred = False
+    connection_error_occurred = False
 
     for candidate in unique_candidates:
         params = {
@@ -81,9 +83,20 @@ def search_location(query: str):
             if first_fallback_result is None and results:
                 first_fallback_result = results[0]
 
-        except requests.RequestException:
-            # 네트워크 오류 시 다음 후보 계속 진행
+        except requests.exceptions.Timeout:
+            timeout_occurred = True
             continue
+        except requests.exceptions.ConnectionError:
+            connection_error_occurred = True
+            continue
+        except requests.RequestException:
+            continue
+
+    if first_fallback_result is None:
+        if connection_error_occurred:
+            print("[오류] 인터넷 연결에 실패했습니다. 네트워크 상태를 확인해 주세요.")
+        elif timeout_occurred:
+            print("[오류] 지역 검색 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.")
 
     return first_fallback_result
 
@@ -112,10 +125,26 @@ def get_weather_forecast(latitude: float, longitude: float):
         response = requests.get(url, params=params, timeout=10)
         response.raise_for_status()
         data = response.json()
+
+        # 데이터 유효성 검증
+        if not data or not isinstance(data, dict):
+            print("[안내] 수신된 날씨 데이터가 비어 있습니다.")
+            return None
+
+        if "daily" not in data or "hourly" not in data:
+            print("[안내] 수신된 날씨 데이터에 일별 또는 시간별 예보 항목이 누락되어 있습니다.")
+            return None
+
         print("3일간 날씨 데이터를 가져왔습니다")
         return data
+    except requests.exceptions.Timeout:
+        print("[오류] 날씨 데이터 요청 시간이 초과되었습니다. 네트워크 상태를 확인하고 다시 시도해 주세요.")
+        return None
+    except requests.exceptions.ConnectionError:
+        print("[오류] 인터넷 연결에 실패했습니다. 네트워크 연결 상태를 확인해 주세요.")
+        return None
     except requests.RequestException as e:
-        print(f"[날씨 데이터 조회 실패] 네트워크 오류: {e}")
+        print(f"[오류] 날씨 데이터를 가져오는 중 네트워크 오류가 발생했습니다: {e}")
         return None
 
 
@@ -163,14 +192,23 @@ def display_weather_report(location_desc: str, weather_data: dict):
     - 오늘 / 내일 / 모레 날짜 구분
     - 날짜별 최저 / 최고 기온
     - 한국 시간 기준 오전 6시, 오후 3시 예보 (날씨, 기온, 강수확률, 습도, 풍속)
+    - 데이터 누락 시 안내 문구 표시
     - 데이터 출처 표기
     """
+    if not weather_data:
+        print("[안내] 표시할 날씨 데이터가 없습니다.")
+        return
+
     daily = weather_data.get("daily", {})
     hourly = weather_data.get("hourly", {})
 
     daily_times = daily.get("time", [])
     max_temps = daily.get("temperature_2m_max", [])
     min_temps = daily.get("temperature_2m_min", [])
+
+    if not daily_times:
+        print("[안내] 일별 예보 데이터가 제공되지 않았습니다.")
+        return
 
     hourly_times = hourly.get("time", [])
     hourly_temps = hourly.get("temperature_2m", [])
@@ -180,6 +218,7 @@ def display_weather_report(location_desc: str, weather_data: dict):
     hourly_wind = hourly.get("wind_speed_10m", [])
 
     labels = ["오늘", "내일", "모레"]
+    missing_data_found = False
 
     print("\n" + "=" * 62)
     print(f"       [{location_desc}] 3일간 날씨 예보 리포트")
@@ -187,11 +226,17 @@ def display_weather_report(location_desc: str, weather_data: dict):
 
     for i, date_str in enumerate(daily_times[:3]):
         day_label = labels[i] if i < len(labels) else f"D+{i}"
-        min_temp = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else "-"
-        max_temp = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else "-"
+        min_temp_val = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else None
+        max_temp_val = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else None
+
+        min_temp_str = f"{min_temp_val}°C" if min_temp_val is not None else "정보 없음"
+        max_temp_str = f"{max_temp_val}°C" if max_temp_val is not None else "정보 없음"
+
+        if min_temp_val is None or max_temp_val is None:
+            missing_data_found = True
 
         print(f"\n[ {day_label} ({date_str}) ]")
-        print(f"  * 일별 기온: 최저 {min_temp}°C  /  최고 {max_temp}°C")
+        print(f"  * 일별 기온: 최저 {min_temp_str}  /  최고 {max_temp_str}")
         print("  " + "-" * 56)
 
         # 한국 시간 기준 오전 6시, 오후 3시 예보 추출
@@ -200,18 +245,29 @@ def display_weather_report(location_desc: str, weather_data: dict):
             target_time = f"{date_str}T{hour_str}"
             if target_time in hourly_times:
                 idx = hourly_times.index(target_time)
-                temp = hourly_temps[idx] if idx < len(hourly_temps) else "-"
-                code = hourly_codes[idx] if idx < len(hourly_codes) else None
-                precip = hourly_precip[idx] if idx < len(hourly_precip) and hourly_precip[idx] is not None else 0
-                humidity = hourly_humidity[idx] if idx < len(hourly_humidity) else "-"
-                wind = hourly_wind[idx] if idx < len(hourly_wind) else "-"
+                temp = hourly_temps[idx] if idx < len(hourly_temps) and hourly_temps[idx] is not None else None
+                code = hourly_codes[idx] if idx < len(hourly_codes) and hourly_codes[idx] is not None else None
+                precip = hourly_precip[idx] if idx < len(hourly_precip) and hourly_precip[idx] is not None else None
+                humidity = hourly_humidity[idx] if idx < len(hourly_humidity) and hourly_humidity[idx] is not None else None
+                wind = hourly_wind[idx] if idx < len(hourly_wind) and hourly_wind[idx] is not None else None
+
+                if any(v is None for v in (temp, code, precip, humidity, wind)):
+                    missing_data_found = True
 
                 weather_korean = get_weather_desc(code) if code is not None else "정보 없음"
+                temp_str = f"{temp}°C" if temp is not None else "정보 없음"
+                precip_str = f"{precip}%" if precip is not None else "정보 없음"
+                humidity_str = f"{humidity}%" if humidity is not None else "정보 없음"
+                wind_str = f"{wind} m/s" if wind is not None else "정보 없음"
 
                 print(f"  - {hour_label} 예보:")
-                print(f"    날씨: {weather_korean} | 기온: {temp}°C | 강수확률: {precip}% | 습도: {humidity}% | 풍속: {wind} m/s")
+                print(f"    날씨: {weather_korean} | 기온: {temp_str} | 강수확률: {precip_str} | 습도: {humidity_str} | 풍속: {wind_str}")
             else:
-                print(f"  - {hour_label} 예보: 해당 시간 데이터가 없습니다.")
+                missing_data_found = True
+                print(f"  - {hour_label} 예보: 해당 시간대의 예보 데이터가 누락되어 있습니다.")
+
+    if missing_data_found:
+        print("\n  [안내] 일부 예보 항목의 데이터가 누락되어 '정보 없음'으로 표시되었습니다.")
 
     print("\n" + "=" * 62)
     print("  * 데이터 출처: Open-Meteo (https://open-meteo.com)")
@@ -225,74 +281,88 @@ def save_weather_to_json(location_desc: str, location_name: str, weather_data: d
     - 파일명: weather_{지역명}_{저장시각}.json
     - 인코딩: UTF-8, ensure_ascii=False
     """
-    daily = weather_data.get("daily", {})
-    hourly = weather_data.get("hourly", {})
+    try:
+        daily = weather_data.get("daily", {})
+        hourly = weather_data.get("hourly", {})
 
-    daily_times = daily.get("time", [])
-    max_temps = daily.get("temperature_2m_max", [])
-    min_temps = daily.get("temperature_2m_min", [])
+        daily_times = daily.get("time", [])
+        max_temps = daily.get("temperature_2m_max", [])
+        min_temps = daily.get("temperature_2m_min", [])
 
-    hourly_times = hourly.get("time", [])
-    hourly_temps = hourly.get("temperature_2m", [])
-    hourly_codes = hourly.get("weather_code", [])
-    hourly_precip = hourly.get("precipitation_probability", [])
-    hourly_humidity = hourly.get("relative_humidity_2m", [])
-    hourly_wind = hourly.get("wind_speed_10m", [])
+        hourly_times = hourly.get("time", [])
+        hourly_temps = hourly.get("temperature_2m", [])
+        hourly_codes = hourly.get("weather_code", [])
+        hourly_precip = hourly.get("precipitation_probability", [])
+        hourly_humidity = hourly.get("relative_humidity_2m", [])
+        hourly_wind = hourly.get("wind_speed_10m", [])
 
-    labels = ["오늘", "내일", "모레"]
-    forecast_list = []
+        labels = ["오늘", "내일", "모레"]
+        forecast_list = []
 
-    for i, date_str in enumerate(daily_times[:3]):
-        day_label = labels[i] if i < len(labels) else f"D+{i}"
-        min_temp = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else None
-        max_temp = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else None
+        for i, date_str in enumerate(daily_times[:3]):
+            day_label = labels[i] if i < len(labels) else f"D+{i}"
+            min_temp = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else None
+            max_temp = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else None
 
-        hourly_list = []
-        time_targets = [("06:00", "오전 06:00"), ("15:00", "오후 15:00")]
-        for hour_str, hour_label in time_targets:
-            target_time = f"{date_str}T{hour_str}"
-            if target_time in hourly_times:
-                idx = hourly_times.index(target_time)
-                code = hourly_codes[idx] if idx < len(hourly_codes) else None
-                hourly_list.append({
-                    "time": hour_label,
-                    "datetime": target_time,
-                    "weather": get_weather_desc(code) if code is not None else "정보 없음",
-                    "temperature": hourly_temps[idx] if idx < len(hourly_temps) else None,
-                    "precipitation_probability": hourly_precip[idx] if idx < len(hourly_precip) and hourly_precip[idx] is not None else 0,
-                    "humidity": hourly_humidity[idx] if idx < len(hourly_humidity) else None,
-                    "wind_speed": hourly_wind[idx] if idx < len(hourly_wind) else None,
-                })
+            hourly_list = []
+            time_targets = [("06:00", "오전 06:00"), ("15:00", "오후 15:00")]
+            for hour_str, hour_label in time_targets:
+                target_time = f"{date_str}T{hour_str}"
+                if target_time in hourly_times:
+                    idx = hourly_times.index(target_time)
+                    code = hourly_codes[idx] if idx < len(hourly_codes) and hourly_codes[idx] is not None else None
+                    hourly_list.append({
+                        "time": hour_label,
+                        "datetime": target_time,
+                        "weather": get_weather_desc(code) if code is not None else "정보 없음",
+                        "temperature": hourly_temps[idx] if idx < len(hourly_temps) else None,
+                        "precipitation_probability": hourly_precip[idx] if idx < len(hourly_precip) else None,
+                        "humidity": hourly_humidity[idx] if idx < len(hourly_humidity) else None,
+                        "wind_speed": hourly_wind[idx] if idx < len(hourly_wind) else None,
+                    })
+                else:
+                    hourly_list.append({
+                        "time": hour_label,
+                        "datetime": target_time,
+                        "weather": "데이터 없음",
+                        "temperature": None,
+                        "precipitation_probability": None,
+                        "humidity": None,
+                        "wind_speed": None,
+                    })
 
-        forecast_list.append({
-            "day": day_label,
-            "date": date_str,
-            "temperature_min": min_temp,
-            "temperature_max": max_temp,
-            "hourly_forecasts": hourly_list
-        })
+            forecast_list.append({
+                "day": day_label,
+                "date": date_str,
+                "temperature_min": min_temp,
+                "temperature_max": max_temp,
+                "hourly_forecasts": hourly_list
+            })
 
-    now = datetime.now()
-    saved_time_str = now.strftime("%Y%m%d_%H%M%S")
+        now = datetime.now()
+        saved_time_str = now.strftime("%Y%m%d_%H%M%S")
 
-    data_to_save = {
-        "location": location_desc,
-        "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "forecast_days": forecast_list,
-        "source": "Open-Meteo (https://open-meteo.com)"
-    }
+        data_to_save = {
+            "location": location_desc,
+            "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "forecast_days": forecast_list,
+            "source": "Open-Meteo (https://open-meteo.com)"
+        }
 
-    # 파일명 생성: weather_지역명_저장시각.json (특수문자 제외)
-    safe_location = "".join(c for c in location_name if c not in r'\/:*?"<>|').strip() or "weather"
-    filename = f"weather_{safe_location}_{saved_time_str}.json"
+        # 파일명 생성: weather_지역명_저장시각.json (특수문자 제외)
+        safe_location = "".join(c for c in location_name if c not in r'\/:*?"<>|').strip() or "weather"
+        filename = f"weather_{safe_location}_{saved_time_str}.json"
 
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    file_path = os.path.join(current_dir, filename)
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        file_path = os.path.join(current_dir, filename)
 
-    with open(file_path, "w", encoding="utf-8") as f:
-        json.dump(data_to_save, f, ensure_ascii=False, indent=2)
+        with open(file_path, "w", encoding="utf-8") as f:
+            json.dump(data_to_save, f, ensure_ascii=False, indent=2)
 
-    return file_path
+        return file_path
+    except Exception as e:
+        print(f"[오류] JSON 파일 저장에 실패했습니다: {e}")
+        return None
 
 
 def main():
@@ -337,18 +407,24 @@ def main():
         if weather_data:
             display_weather_report(location_desc, weather_data)
 
-            # JSON 파일 저장 여부 질문
-            save_choice = input("날씨 정보를 JSON 파일로 저장하시겠습니까? (y/n): ").strip().lower()
-            if save_choice == "y":
-                saved_path = save_weather_to_json(location_desc, target_location, weather_data)
-                print(f"-> 날씨 정보가 JSON 파일로 저장되었습니다: {saved_path}")
-            else:
-                print("저장하지 않고 프로그램을 종료합니다.")
+            # JSON 파일 저장 여부 질문 (y/n 외 입력 시 재질문)
+            while True:
+                save_choice = input("날씨 정보를 JSON 파일로 저장하시겠습니까? (y/n): ").strip().lower()
+                if save_choice == "y":
+                    saved_path = save_weather_to_json(location_desc, target_location, weather_data)
+                    if saved_path:
+                        print(f"-> 날씨 정보가 JSON 파일로 저장되었습니다: {saved_path}")
+                    break
+                elif save_choice == "n":
+                    print("저장하지 않고 프로그램을 종료합니다.")
+                    break
+                else:
+                    print("잘못된 입력입니다. 'y' 또는 'n'을 입력해 주세요.")
     else:
         print("-" * 45)
-        print(f" [검색 실패]")
+        print(" [검색 실패]")
         print(f" '{target_location}' 지역을 찾을 수 없습니다.")
-        print(" 지역명을 올바르게 입력했는지 다시 확인해 주세요.")
+        print(" 존재하지 않는 지역명이거나 지원되지 않는 명칭입니다. 지역명을 다시 확인해 주세요.")
         print("-" * 45)
 
 
