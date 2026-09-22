@@ -116,6 +116,105 @@ def get_weather_forecast(latitude: float, longitude: float):
         return None
 
 
+# WMO 날씨 해석 코드(Weather interpretation codes) 한글 매핑
+WMO_WEATHER_CODES = {
+    0: "맑음",
+    1: "대체로 맑음",
+    2: "구름 조금",
+    3: "흐림",
+    45: "안개",
+    48: "서리 안개",
+    51: "약한 이슬비",
+    53: "보통 이슬비",
+    55: "강한 이슬비",
+    56: "약한 어는 이슬비",
+    57: "강한 어는 이슬비",
+    61: "약한 비",
+    63: "보통 비",
+    65: "강한 비",
+    66: "약한 어는 비",
+    67: "강한 어는 비",
+    71: "약한 눈",
+    73: "보통 눈",
+    75: "강한 눈",
+    77: "싸락눈",
+    80: "약한 소나기",
+    81: "보통 소나기",
+    82: "강한 소나기",
+    85: "약한 눈 소나기",
+    86: "강한 눈 소나기",
+    95: "뇌우",
+    96: "뇌우 및 약한 우박",
+    99: "뇌우 및 강한 우박",
+}
+
+
+def get_weather_desc(code: int) -> str:
+    """WMO 날씨 코드를 한글 설명으로 변환합니다."""
+    return WMO_WEATHER_CODES.get(code, f"기타 ({code})")
+
+
+def display_weather_report(location_desc: str, weather_data: dict):
+    """
+    Open-Meteo 날씨 데이터를 화면에 보기 좋게 출력합니다.
+    - 오늘 / 내일 / 모레 날짜 구분
+    - 날짜별 최저 / 최고 기온
+    - 한국 시간 기준 오전 6시, 오후 3시 예보 (날씨, 기온, 강수확률, 습도, 풍속)
+    - 데이터 출처 표기
+    """
+    daily = weather_data.get("daily", {})
+    hourly = weather_data.get("hourly", {})
+
+    daily_times = daily.get("time", [])
+    max_temps = daily.get("temperature_2m_max", [])
+    min_temps = daily.get("temperature_2m_min", [])
+
+    hourly_times = hourly.get("time", [])
+    hourly_temps = hourly.get("temperature_2m", [])
+    hourly_codes = hourly.get("weather_code", [])
+    hourly_precip = hourly.get("precipitation_probability", [])
+    hourly_humidity = hourly.get("relative_humidity_2m", [])
+    hourly_wind = hourly.get("wind_speed_10m", [])
+
+    labels = ["오늘", "내일", "모레"]
+
+    print("\n" + "=" * 62)
+    print(f"       [{location_desc}] 3일간 날씨 예보 리포트")
+    print("=" * 62)
+
+    for i, date_str in enumerate(daily_times[:3]):
+        day_label = labels[i] if i < len(labels) else f"D+{i}"
+        min_temp = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else "-"
+        max_temp = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else "-"
+
+        print(f"\n[ {day_label} ({date_str}) ]")
+        print(f"  * 일별 기온: 최저 {min_temp}°C  /  최고 {max_temp}°C")
+        print("  " + "-" * 56)
+
+        # 한국 시간 기준 오전 6시, 오후 3시 예보 추출
+        time_targets = [("06:00", "오전 06:00"), ("15:00", "오후 15:00")]
+        for hour_str, hour_label in time_targets:
+            target_time = f"{date_str}T{hour_str}"
+            if target_time in hourly_times:
+                idx = hourly_times.index(target_time)
+                temp = hourly_temps[idx] if idx < len(hourly_temps) else "-"
+                code = hourly_codes[idx] if idx < len(hourly_codes) else None
+                precip = hourly_precip[idx] if idx < len(hourly_precip) and hourly_precip[idx] is not None else 0
+                humidity = hourly_humidity[idx] if idx < len(hourly_humidity) else "-"
+                wind = hourly_wind[idx] if idx < len(hourly_wind) else "-"
+
+                weather_korean = get_weather_desc(code) if code is not None else "정보 없음"
+
+                print(f"  - {hour_label} 예보:")
+                print(f"    날씨: {weather_korean} | 기온: {temp}°C | 강수확률: {precip}% | 습도: {humidity}% | 풍속: {wind} m/s")
+            else:
+                print(f"  - {hour_label} 예보: 해당 시간 데이터가 없습니다.")
+
+    print("\n" + "=" * 62)
+    print("  * 데이터 출처: Open-Meteo (https://open-meteo.com)")
+    print("=" * 62 + "\n")
+
+
 def main():
     print("=" * 45)
     print("      Open-Meteo 지역 검색 및 날씨 조회      ")
@@ -155,6 +254,8 @@ def main():
 
         # 3일간 날씨 데이터 호출
         weather_data = get_weather_forecast(latitude, longitude)
+        if weather_data:
+            display_weather_report(location_desc, weather_data)
     else:
         print("-" * 45)
         print(f" [검색 실패]")
