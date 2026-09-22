@@ -1,3 +1,6 @@
+import json
+import os
+from datetime import datetime
 import requests
 
 
@@ -215,6 +218,83 @@ def display_weather_report(location_desc: str, weather_data: dict):
     print("=" * 62 + "\n")
 
 
+def save_weather_to_json(location_desc: str, location_name: str, weather_data: dict) -> str:
+    """
+    화면에 출력된 지역 및 날짜별 날씨 정보를 JSON 파일로 저장합니다.
+    - 저장 위치: 프로그램 파일과 같은 폴더
+    - 파일명: weather_{지역명}_{저장시각}.json
+    - 인코딩: UTF-8, ensure_ascii=False
+    """
+    daily = weather_data.get("daily", {})
+    hourly = weather_data.get("hourly", {})
+
+    daily_times = daily.get("time", [])
+    max_temps = daily.get("temperature_2m_max", [])
+    min_temps = daily.get("temperature_2m_min", [])
+
+    hourly_times = hourly.get("time", [])
+    hourly_temps = hourly.get("temperature_2m", [])
+    hourly_codes = hourly.get("weather_code", [])
+    hourly_precip = hourly.get("precipitation_probability", [])
+    hourly_humidity = hourly.get("relative_humidity_2m", [])
+    hourly_wind = hourly.get("wind_speed_10m", [])
+
+    labels = ["오늘", "내일", "모레"]
+    forecast_list = []
+
+    for i, date_str in enumerate(daily_times[:3]):
+        day_label = labels[i] if i < len(labels) else f"D+{i}"
+        min_temp = min_temps[i] if i < len(min_temps) and min_temps[i] is not None else None
+        max_temp = max_temps[i] if i < len(max_temps) and max_temps[i] is not None else None
+
+        hourly_list = []
+        time_targets = [("06:00", "오전 06:00"), ("15:00", "오후 15:00")]
+        for hour_str, hour_label in time_targets:
+            target_time = f"{date_str}T{hour_str}"
+            if target_time in hourly_times:
+                idx = hourly_times.index(target_time)
+                code = hourly_codes[idx] if idx < len(hourly_codes) else None
+                hourly_list.append({
+                    "time": hour_label,
+                    "datetime": target_time,
+                    "weather": get_weather_desc(code) if code is not None else "정보 없음",
+                    "temperature": hourly_temps[idx] if idx < len(hourly_temps) else None,
+                    "precipitation_probability": hourly_precip[idx] if idx < len(hourly_precip) and hourly_precip[idx] is not None else 0,
+                    "humidity": hourly_humidity[idx] if idx < len(hourly_humidity) else None,
+                    "wind_speed": hourly_wind[idx] if idx < len(hourly_wind) else None,
+                })
+
+        forecast_list.append({
+            "day": day_label,
+            "date": date_str,
+            "temperature_min": min_temp,
+            "temperature_max": max_temp,
+            "hourly_forecasts": hourly_list
+        })
+
+    now = datetime.now()
+    saved_time_str = now.strftime("%Y%m%d_%H%M%S")
+
+    data_to_save = {
+        "location": location_desc,
+        "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "forecast_days": forecast_list,
+        "source": "Open-Meteo (https://open-meteo.com)"
+    }
+
+    # 파일명 생성: weather_지역명_저장시각.json (특수문자 제외)
+    safe_location = "".join(c for c in location_name if c not in r'\/:*?"<>|').strip() or "weather"
+    filename = f"weather_{safe_location}_{saved_time_str}.json"
+
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    file_path = os.path.join(current_dir, filename)
+
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(data_to_save, f, ensure_ascii=False, indent=2)
+
+    return file_path
+
+
 def main():
     print("=" * 45)
     print("      Open-Meteo 지역 검색 및 날씨 조회      ")
@@ -256,6 +336,14 @@ def main():
         weather_data = get_weather_forecast(latitude, longitude)
         if weather_data:
             display_weather_report(location_desc, weather_data)
+
+            # JSON 파일 저장 여부 질문
+            save_choice = input("날씨 정보를 JSON 파일로 저장하시겠습니까? (y/n): ").strip().lower()
+            if save_choice == "y":
+                saved_path = save_weather_to_json(location_desc, target_location, weather_data)
+                print(f"-> 날씨 정보가 JSON 파일로 저장되었습니다: {saved_path}")
+            else:
+                print("저장하지 않고 프로그램을 종료합니다.")
     else:
         print("-" * 45)
         print(f" [검색 실패]")
